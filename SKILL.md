@@ -22,12 +22,15 @@ When invoking the script through the Hermes terminal tool, run it with
 `background=true` and `notify_on_complete=true`. A generation plus retries can
 exceed the terminal's 600-second foreground limit.
 
-The script always uses SSE streaming. It retries incomplete streams, transport
-errors, HTTP 429, and transient HTTP 5xx responses up to five times (six total
-attempts), with exponential delays of 20, 40, 80, 160, and 320 seconds.
+The script always uses non-streaming requests (`stream=false`) and reads the JSON
+response. It retries incomplete or invalid JSON responses, transport errors,
+HTTP 429, and transient HTTP 5xx responses up to five times (six total attempts),
+with exponential delays of 20, 40, 80, 160, and 320 seconds.
 For both generation and editing, even a successful HTTP status counts as a failed
-attempt if the stream ends without a final image payload (including an empty
-response, only `[DONE]`, partial images only, or an empty completion payload).
+attempt if the response does not contain an image payload.
+
+For model names starting with `gpt-image-2.6`, both generation and editing requests
+include `complexity=high`. Other models omit this parameter.
 
 ## Parameters
 
@@ -36,10 +39,10 @@ response, only `[DONE]`, partial images only, or an empty completion payload).
 | `--prompt` / `-p` | Yes | - | Image description or edit instruction; pass a UTF-8 file path to read a prompt from a file, or `-` to read from stdin |
 | `--filename` / `-f` | Yes | - | Output file path (`.png`) |
 | `--input-image` / `-i` | No | - | Input image path(s) for editing; pass one or more |
-| `--resolution` / `-r` | No | `2K` | `1K`, `2K`, or `4K` |
+| `--resolution` / `-r` | No | `4K` | `1K`, `2K`, or `4K` |
 | `--aspect-ratio` / `-a` | No | `16:9` | `1:1`, `16:9`, `9:16`, `4:3`, or `3:4` |
 
-When the user does not specify these options, omit them and use the script defaults: `--resolution 2K`, `--aspect-ratio 16:9`.
+When the user does not specify these options, omit them and use the script defaults: `--resolution 4K`, `--aspect-ratio 16:9`.
 
 ## Filename
 

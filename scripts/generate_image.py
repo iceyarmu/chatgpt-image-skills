@@ -261,45 +261,14 @@ def write_image_value(image_value: str, output_path: Path) -> None:
         raise ImageRequestError(f"Decode error: {exc}") from exc
 
 
-def iter_sse_data(lines: Any) -> Any:
-    data_lines: list[str] = []
-    for raw_line in lines:
-        line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else raw_line
-        line = line.rstrip("\r")
-        if line == "":
-            if data_lines:
-                yield "\n".join(data_lines)
-                data_lines = []
-            continue
-        if line.startswith("data:"):
-            data_lines.append(line[5:].lstrip())
-    if data_lines:
-        yield "\n".join(data_lines)
-
-
-def event_type(payload: dict[str, Any]) -> str:
-    value = payload.get("type")
-    return value if isinstance(value, str) else ""
-
-
-def is_partial_image_event(payload: dict[str, Any]) -> bool:
-    return event_type(payload).endswith(".partial_image")
-
-
-def read_streaming_image_response(response: Any) -> dict[str, Any]:
-    for data_text in iter_sse_data(response.iter_lines()):
-        if data_text == "[DONE]":
-            break
-        try:
-            payload = json.loads(data_text)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(payload, dict) or is_partial_image_event(payload):
-            continue
-        if find_image_value(payload):
-            return payload
-
-    raise RetryableRequestError("No final image payload in streaming response")
+def read_image_response(response: Any) -> dict[str, Any]:
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RetryableRequestError("Invalid JSON image response") from exc
+    if isinstance(payload, dict) and find_image_value(payload):
+        return payload
+    raise RetryableRequestError("No image payload in response")
 
 
 def create_generation(
@@ -317,8 +286,10 @@ def create_generation(
         "size": size,
         "quality": "high",
         "n": 1,
-        "stream": True,
+        "stream": False,
     }
+    if MODEL.startswith("gpt-image-2.6"):
+        payload["complexity"] = "high"
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -326,14 +297,14 @@ def create_generation(
 
     print(f"Submitting generation to {url} ...", flush=True)
     print(f"Model: {MODEL}, size: {size}", flush=True)
-    print("Streaming enabled", flush=True)
+    print("Streaming disabled", flush=True)
 
     for attempt in range(MAX_RETRIES + 1):
         try:
             with httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS) as client:
-                with client.stream("POST", url, json=payload, headers=headers) as response:
-                    response.raise_for_status()
-                    return read_streaming_image_response(response)
+                response = client.post(url, json=payload, headers=headers)
+                response.raise_for_status()
+                return read_image_response(response)
         except RetryableRequestError as exc:
             if can_retry(attempt):
                 wait_before_retry(str(exc), attempt)
@@ -380,13 +351,15 @@ def create_edit(
         "size": size,
         "quality": "high",
         "n": "1",
-        "stream": "true",
+        "stream": "false",
     }
+    if MODEL.startswith("gpt-image-2.6"):
+        data["complexity"] = "high"
     headers = {"Authorization": f"Bearer {api_key}"}
 
     print(f"Submitting edit to {url} ...", flush=True)
     print(f"Model: {MODEL}, size: {size}", flush=True)
-    print("Streaming enabled", flush=True)
+    print("Streaming disabled", flush=True)
     for path in image_paths:
         print(f"Loaded input image: {path}", flush=True)
 
@@ -401,9 +374,9 @@ def create_edit(
                 files.append(("image[]", (path.name, file_obj, mime_type)))
 
             with httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS) as client:
-                with client.stream("POST", url, data=data, files=files, headers=headers) as response:
-                    response.raise_for_status()
-                    return read_streaming_image_response(response)
+                response = client.post(url, data=data, files=files, headers=headers)
+                response.raise_for_status()
+                return read_image_response(response)
         except RetryableRequestError as exc:
             if can_retry(attempt):
                 wait_before_retry(str(exc), attempt)
@@ -454,8 +427,8 @@ def main() -> None:
         "--resolution",
         "-r",
         choices=["1K", "2K", "4K"],
-        default="2K",
-        help="Output resolution (default: 2K)",
+        default="4K",
+        help="Output resolution (default: 4K)",
     )
     parser.add_argument(
         "--aspect-ratio",

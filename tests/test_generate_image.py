@@ -16,53 +16,21 @@ generate_image = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(generate_image)
 
 
-def sse_event(payload):
-    return [f"data: {json.dumps(payload)}", ""]
+def image_payload():
+    return {"data": [{"b64_json": base64.b64encode(b"final-image").decode()}]}
 
 
-def final_event(event_type="image_generation.completed"):
-    return {
-        "type": event_type,
-        "b64_json": base64.b64encode(b"final-image").decode(),
-    }
-
-
-def partial_event(event_type="image_generation.partial_image"):
-    return {
-        "type": event_type,
-        "b64_json": base64.b64encode(b"partial-image").decode(),
-    }
-
-
-class FakeResponse:
-    def __init__(self, *, status_code=200, lines=(), content=b""):
-        request = httpx.Request("POST", "https://example.test/v1/images")
-        self._response = httpx.Response(
+class FakeResponse(httpx.Response):
+    def __init__(self, *, status_code=200, content=b""):
+        super().__init__(
             status_code,
-            request=request,
+            request=httpx.Request("POST", "https://example.test/v1/images"),
             content=content,
         )
-        self._lines = list(lines)
 
-    @property
-    def status_code(self):
-        return self._response.status_code
 
-    @property
-    def content(self):
-        return self._response.content
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, traceback):
-        return False
-
-    def raise_for_status(self):
-        return self._response.raise_for_status()
-
-    def iter_lines(self):
-        return iter(self._lines)
+def success_response():
+    return FakeResponse(content=json.dumps(image_payload()).encode())
 
 
 def install_fake_client(monkeypatch, outcomes, calls, opened_files=None):
@@ -76,8 +44,8 @@ def install_fake_client(monkeypatch, outcomes, calls, opened_files=None):
         def __exit__(self, exc_type, exc, traceback):
             return False
 
-        def stream(self, method, url, **kwargs):
-            calls.append({"method": method, "url": url, **kwargs})
+        def post(self, url, **kwargs):
+            calls.append({"method": "POST", "url": url, **kwargs})
             if opened_files is not None:
                 for _, file_data in kwargs.get("files", []):
                     opened_files.append(file_data[1])
@@ -146,60 +114,32 @@ def test_read_prompt_from_file_with_spaces_and_no_extension(tmp_path):
     assert generate_image.read_prompt(str(prompt_path)) == "小熊在跳舞\n"
 
 
-def test_final_sse_response_can_be_saved(tmp_path):
-    lines = sse_event(final_event()) + ["data: [DONE]", ""]
-    payload = generate_image.read_streaming_image_response(FakeResponse(lines=lines))
-
+def test_final_json_response_can_be_saved(tmp_path):
+    payload = generate_image.read_image_response(success_response())
     output_path = tmp_path / "result.png"
     generate_image.write_image_value(generate_image.extract_image_value(payload), output_path)
-
     assert output_path.read_bytes() == b"final-image"
 
 
 @pytest.mark.parametrize(
-    "lines",
-    [
-        [],
-        sse_event(partial_event()) + ["data: [DONE]", ""],
-        ["data: not-json", "", "data: [DONE]", ""],
-    ],
-)
-def test_incomplete_stream_is_retryable(lines):
-    with pytest.raises(generate_image.RetryableRequestError):
-        generate_image.read_streaming_image_response(FakeResponse(lines=lines))
-
-
-@pytest.mark.parametrize(
     "incomplete",
-    [
-        [],
-        ["data: [DONE]", ""],
-        sse_event({"type": "image_generation.completed", "b64_json": ""}),
-        sse_event(partial_event()) + ["data: [DONE]", ""],
-    ],
+    [b"", b"not-json", b"null", b"[]", b"{}", b'{"data": []}', b'{"data": [{"b64_json": ""}]}'],
 )
-def test_generation_retries_incomplete_stream(monkeypatch, incomplete):
-    outcomes = [
-        FakeResponse(lines=incomplete),
-        FakeResponse(lines=sse_event(final_event())),
-    ]
+def test_generation_retries_incomplete_response(monkeypatch, incomplete):
+    outcomes = [FakeResponse(content=incomplete), success_response()]
     calls = []
     sleeps = []
     install_fake_client(monkeypatch, outcomes, calls)
     monkeypatch.setattr(generate_image.time, "sleep", sleeps.append)
 
     result = generate_image.create_generation(
-        "prompt",
-        "1024x1024",
-        "test-key",
-        "https://example.test",
+        "prompt", "1024x1024", "test-key", "https://example.test",
     )
 
     assert generate_image.extract_image_value(result)
     assert len(calls) == 2
     assert sleeps == [20]
-    assert all(call["json"]["stream"] is True for call in calls)
-    assert all("partial_images" not in call["json"] for call in calls)
+    assert all(call["json"]["stream"] is False for call in calls)
 
 
 @pytest.mark.parametrize(
@@ -213,7 +153,7 @@ def test_generation_retries_incomplete_stream(monkeypatch, incomplete):
     ],
 )
 def test_generation_retries_transient_failures(monkeypatch, first_outcome):
-    outcomes = [first_outcome, FakeResponse(lines=sse_event(final_event()))]
+    outcomes = [first_outcome, success_response()]
     calls = []
     sleeps = []
     install_fake_client(monkeypatch, outcomes, calls)
@@ -251,10 +191,10 @@ def test_generation_does_not_retry_permanent_http_error(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "incomplete", [[], sse_event(partial_event()) + ["data: [DONE]", ""]]
+    "incomplete", [b"", b"{}"]
 )
 def test_generation_stops_after_five_retries(monkeypatch, incomplete):
-    outcomes = [FakeResponse(lines=incomplete) for _ in range(6)]
+    outcomes = [FakeResponse(content=incomplete) for _ in range(6)]
     calls = []
     sleeps = []
     install_fake_client(monkeypatch, outcomes, calls)
@@ -275,18 +215,18 @@ def test_generation_stops_after_five_retries(monkeypatch, incomplete):
 @pytest.mark.parametrize(
     "incomplete",
     [
-        [],
-        ["data: [DONE]", ""],
-        sse_event({"type": "image_edit.completed", "b64_json": ""}),
-        sse_event(partial_event("image_edit.partial_image")),
+        b"",
+        b"not-json",
+        b'{"data": []}',
+        b'{"data": [{"b64_json": ""}]}',
     ],
 )
 def test_edit_reopens_and_closes_input_file_for_retry(monkeypatch, tmp_path, incomplete):
     input_path = tmp_path / "input.png"
     input_path.write_bytes(b"input-image")
     outcomes = [
-        FakeResponse(lines=incomplete),
-        FakeResponse(lines=sse_event(final_event("image_edit.completed"))),
+        FakeResponse(content=incomplete),
+        success_response(),
     ]
     calls = []
     sleeps = []
@@ -307,5 +247,49 @@ def test_edit_reopens_and_closes_input_file_for_retry(monkeypatch, tmp_path, inc
     assert opened_files[0] is not opened_files[1]
     assert all(file_obj.closed for file_obj in opened_files)
     assert sleeps == [20]
-    assert all(call["data"]["stream"] == "true" for call in calls)
+    assert all(call["data"]["stream"] == "false" for call in calls)
     assert all("partial_images" not in call["data"] for call in calls)
+
+
+@pytest.mark.parametrize("model", ["gpt-image-2.6", "gpt-image-2.6-sunburst", "gpt-image-2", "gpt-image-2.5-sunburst"])
+@pytest.mark.parametrize("editing", [False, True])
+def test_request_model_parameters(monkeypatch, tmp_path, model, editing):
+    calls = []
+    install_fake_client(monkeypatch, [success_response()], calls)
+    monkeypatch.setattr(generate_image, "MODEL", model)
+    if editing:
+        input_path = tmp_path / "input.png"
+        input_path.write_bytes(b"input-image")
+        generate_image.create_edit("prompt", [input_path], "1024x1024", "test-key", "https://example.test")
+        payload = calls[0]["data"]
+        assert payload["stream"] == "false"
+        assert calls[0]["url"].endswith("/images/edits")
+        assert calls[0]["files"][0][0] == "image[]"
+    else:
+        generate_image.create_generation("prompt", "1024x1024", "test-key", "https://example.test")
+        payload = calls[0]["json"]
+        assert payload["stream"] is False
+        assert calls[0]["url"].endswith("/images/generations")
+    assert payload["model"] == model
+    if model in ("gpt-image-2.6", "gpt-image-2.6-sunburst"):
+        assert payload["complexity"] == "high"
+    else:
+        assert "complexity" not in payload
+
+
+@pytest.mark.parametrize("resolution, expected_size", [(None, "3840x2160"), ("2K", "2048x1152")])
+def test_cli_resolution_default_and_override(monkeypatch, tmp_path, resolution, expected_size):
+    calls = []
+    install_fake_client(monkeypatch, [success_response()], calls)
+    monkeypatch.setenv(generate_image.API_KEY_ENV, "test-key")
+    monkeypatch.setenv(generate_image.BASE_URL_ENV, "https://example.test")
+    output = tmp_path / "result.png"
+    argv = ["generate_image.py", "--prompt", "dancing toy", "--filename", str(output)]
+    if resolution is not None:
+        argv.extend(["--resolution", resolution])
+    monkeypatch.setattr(generate_image.sys, "argv", argv)
+
+    generate_image.main()
+
+    assert calls[0]["json"]["size"] == expected_size
+    assert output.read_bytes() == b"final-image"
