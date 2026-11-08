@@ -289,7 +289,7 @@ def create_generation(
         "stream": False,
     }
     if MODEL.startswith("gpt-image-2.6"):
-        payload["complexity"] = "high"
+        payload["complexity"] = "medium"
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -354,7 +354,7 @@ def create_edit(
         "stream": "false",
     }
     if MODEL.startswith("gpt-image-2.6"):
-        data["complexity"] = "high"
+        data["complexity"] = "medium"
     headers = {"Authorization": f"Bearer {api_key}"}
 
     print(f"Submitting edit to {url} ...", flush=True)
