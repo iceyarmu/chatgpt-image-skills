@@ -22,7 +22,7 @@ from typing import Any
 
 API_KEY_ENV = "CHATGPT_IMAGE_API_KEY"
 BASE_URL_ENV = "CHATGPT_IMAGE_API_BASE"
-MODEL = os.environ.get("CHATGPT_IMAGE_MODEL") or "gpt-image-2"
+MODEL = os.getenv("CHATGPT_IMAGE_MODEL") or os.getenv("OPENAI_IMAGE_MODEL") or "gpt-image-2"
 
 REQUEST_TIMEOUT_SECONDS = 600
 MAX_RETRIES = 5
@@ -107,8 +107,16 @@ def required_env(name: str) -> str:
     return value
 
 
+def api_settings() -> tuple[str, str]:
+    # Keep credentials paired with their intended endpoint.
+    if os.getenv(API_KEY_ENV) or os.getenv(BASE_URL_ENV):
+        return required_env(API_KEY_ENV), required_env(BASE_URL_ENV)
+    return required_env("OPENAI_API_KEY"), required_env("OPENAI_BASE_URL")
+
+
 def build_url(base_url: str, endpoint_path: str) -> str:
-    return f"{base_url.rstrip('/')}/v1{endpoint_path}"
+    base_url = base_url.rstrip("/").removesuffix("/v1")
+    return f"{base_url}/v1{endpoint_path}"
 
 
 def resolve_size(resolution: str, aspect_ratio: str) -> str:
@@ -439,8 +447,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    api_key = required_env(API_KEY_ENV)
-    base_url = required_env(BASE_URL_ENV).rstrip("/")
+    api_key, base_url = api_settings()
 
     output_path = Path(args.filename)
     output_path.parent.mkdir(parents=True, exist_ok=True)

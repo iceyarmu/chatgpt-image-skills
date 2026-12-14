@@ -272,7 +272,7 @@ def test_request_model_parameters(monkeypatch, tmp_path, model, editing):
         assert calls[0]["url"].endswith("/images/generations")
     assert payload["model"] == model
     if model in ("gpt-image-2.6", "gpt-image-2.6-sunburst"):
-        assert payload["complexity"] == "high"
+        assert payload["complexity"] == "medium"
     else:
         assert "complexity" not in payload
 
@@ -293,3 +293,19 @@ def test_cli_resolution_default_and_override(monkeypatch, tmp_path, resolution, 
 
     assert calls[0]["json"]["size"] == expected_size
     assert output.read_bytes() == b"final-image"
+
+
+def test_api_settings(monkeypatch, capsys):
+    monkeypatch.delenv("CHATGPT_IMAGE_API_KEY", raising=False)
+    monkeypatch.delenv("CHATGPT_IMAGE_API_BASE", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "fallback")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.test/api/v1/")
+    key, base = generate_image.api_settings()
+    assert key == "fallback"
+    assert generate_image.build_url(base, "/images/edits") == "https://example.test/api/v1/images/edits"
+    monkeypatch.setenv("CHATGPT_IMAGE_API_BASE", "https://other.test")
+    with pytest.raises(SystemExit):
+        generate_image.api_settings()
+    assert "fallback" not in capsys.readouterr().err
+    monkeypatch.setenv("CHATGPT_IMAGE_API_KEY", "primary")
+    assert generate_image.api_settings() == ("primary", "https://other.test")
